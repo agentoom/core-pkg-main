@@ -2,7 +2,7 @@
 
 namespace Agentoom\Core\Livewire\Admin;
 
-use Agentoom\Core\Models\User;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Hash;
 use Livewire\Component;
@@ -10,7 +10,7 @@ use Spatie\Permission\Models\Role;
 
 class UserCreateEdit extends Component
 {
-    public ?User $user = null;
+    public $user = null;
 
     public string $name = '';
 
@@ -32,8 +32,15 @@ class UserCreateEdit extends Component
 
     public bool $is_superadmin = false;
 
-    public function mount(?User $user = null): void
+    public function mount($user = null): void
     {
+        if ($user !== null) {
+            $userModel = config('auth.providers.users.model');
+            $user = $user instanceof $userModel
+                ? $user
+                : $userModel::findOrFail($user instanceof Model ? $user->getKey() : $user);
+        }
+
         $this->user = $user;
         $this->is_editing = $user !== null;
         $this->is_superadmin = auth()->user()?->hasRole('superadmin') ?? false;
