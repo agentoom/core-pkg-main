@@ -25,6 +25,7 @@ class PipelineController extends Controller
             'projects' => $this->loadProjects(),
             'agents' => $this->loadAgents($pipeline?->project_id),
             'actionableMethods' => $this->loadActionableMethods($actionDiscovery),
+            'decisionModels' => $this->loadDecisionModels(),
             'steps' => $this->loadSteps($pipeline),
             'variables' => $pipeline?->config['variables'] ?? [],
             'failureStep' => $this->loadFailureStep($pipeline),
@@ -178,6 +179,32 @@ class PipelineController extends Controller
         }, array_keys($methods), $methods);
     }
 
+    private function loadDecisionModels(): array
+    {
+        $defaultConfig = \Agentoom\Core\Services\InjectCurrentAiConfigService::getDecisionConfig();
+        $providerName = $defaultConfig['provider'] ?? null;
+
+        $query = \Agentoom\Core\Models\ProviderModel::query()->where('is_active', true);
+        if ($providerName) {
+            $query->whereHas('provider', fn ($q) => is_numeric($providerName) ? $q->where('id', $providerName) : $q->where('name', $providerName));
+        }
+
+        $decisionModels = (clone $query)->where(function ($q) {
+            $q->where('model_features->architecture->output_modalities', 'like', '%"decisions"%')
+                ->orWhere('model_name', 'like', '%jev%')
+                ->orWhere('model_name', 'like', '%decid%')
+                ->orWhere('model_name', 'like', '%classify%');
+        })->get();
+
+        $models = $decisionModels->isNotEmpty() ? $decisionModels : $query->get();
+
+        return $models->map(fn ($m) => [
+            'id' => $m->id,
+            'model_name' => $m->model_name,
+            'provider_id' => $m->provider_id,
+        ])->toArray();
+    }
+
     private function loadSteps(?Pipeline $pipeline): array
     {
         if (! $pipeline?->exists) {
@@ -217,12 +244,19 @@ class PipelineController extends Controller
             return [
                 'uid' => $indexToUid[$s->order],
                 'id' => $s->id,
-                'type' => ($s->method || $s->mcp_actionable_id) ? 'custom' : ($s->agent_id ? 'agent' : 'receive_data'),
+                'type' => $s->step_type ?: (($s->method || $s->mcp_actionable_id) ? 'custom' : ($s->agent_id ? 'agent' : 'receive_data')),
                 'agent_id' => $s->agent_id,
                 'class' => $s->class,
                 'method' => $s->method,
                 'mcp_actionable_id' => $s->mcp_actionable_id,
                 'method_key' => $s->mcp_actionable_id ? "mcp:{$s->mcp_actionable_id}" : ($s->method ? "{$s->class}@{$s->method}" : ''),
+                'model' => $s->model ?? '',
+                'decision_config' => $s->decision_config ?? [
+                    'instructions' => '',
+                    'question_type' => 'noul',
+                    'confidence_threshold' => 0.80,
+                    'provider_id' => '',
+                ],
                 'order' => $s->order,
                 'name' => $s->name ?? '',
                 'instructions_override' => $this->stripCacheBuster($s->instructions_override ?? ''),
@@ -425,6 +459,18 @@ class PipelineController extends Controller
             'param_name' => __('agentoom-core::admin.pipelines.param_name'),
             'param_value' => __('agentoom-core::admin.pipelines.param_value'),
             'direct_actions' => __('agentoom-core::admin.direct_actions'),
+            'decision_model' => __('Decision Model'),
+            'evaluation_type' => __('Evaluation Type'),
+            'binary_yes_no' => __('Binary (Yes / No)'),
+            'multi_choice' => __('Multi-Choice'),
+            'confidence_threshold' => __('Confidence Threshold'),
+            'decision_instructions' => __('Decision Question / Evaluation Instructions'),
+            'decision_instructions_placeholder' => __('e.g. Determine if this input represents an eligible refund request or requires immediate escalation.'),
+            'default_decision_model' => __('Default Decision Model'),
+            'decision_model_help' => __('Leave empty to use the system default decision model.'),
+            'decision_evaluation' => __('Decision Model Evaluation'),
+            'next_step_on_true_decision' => __('Next Step on High Confidence / True'),
+            'next_step_on_false_decision' => __('Next Step on Low Confidence / False'),
         ];
     }
 
@@ -468,8 +514,8 @@ class PipelineController extends Controller
         $pipeline->fill([
             'name' => $data['name'],
             'type' => $data['type'],
-            'description' => $data['description'] ?: null,
-            'project_id' => $data['project_id'],
+            'description' => ($data['description'] ?? null) ?: null,
+            'project_id' => $data['project_id'] ?? null,
             'is_active' => $data['is_active'],
             'allow_memory_analysis' => $data['allow_memory_analysis'],
             'concurrency_lock' => $data['concurrency_lock'],
@@ -487,11 +533,12 @@ class PipelineController extends Controller
 
         $uidToIndex = [];
         foreach ($steps as $index => $stepData) {
-            $uidToIndex[$stepData['uid']] = $index;
+            $uid = $stepData['uid'] ?? "step_{$index}";
+            $uidToIndex[$uid] = $index;
         }
 
         foreach ($steps as $index => $stepData) {
-            $step = $stepData['id']
+            $step = (! empty($stepData['id']))
                 ? PipelineStep::findOrFail($stepData['id'])
                 : new PipelineStep(['pipeline_id' => $pipeline->id]);
 
@@ -528,10 +575,13 @@ class PipelineController extends Controller
 
             $step->fill([
                 'pipeline_id' => $pipeline->id,
+                'step_type' => $stepData['type'] ?? 'agent',
                 'agent_id' => ($stepData['type'] ?? 'agent') === 'agent' ? (($stepData['agent_id'] ?? null) ?: null) : null,
                 'class' => ($stepData['type'] ?? 'agent') === 'custom' ? (($stepData['class'] ?? null) ?: null) : null,
                 'method' => ($stepData['type'] ?? 'agent') === 'custom' ? (($stepData['method'] ?? null) ?: null) : null,
                 'mcp_actionable_id' => ($stepData['type'] ?? 'agent') === 'custom' ? (($stepData['mcp_actionable_id'] ?? null) ?: null) : null,
+                'model' => ($stepData['type'] ?? 'agent') === 'decision' ? (($stepData['model'] ?? null) ?: null) : null,
+                'decision_config' => ($stepData['type'] ?? 'agent') === 'decision' ? ($stepData['decision_config'] ?? null) : null,
                 'order' => $index,
                 'name' => ($stepData['name'] ?? null) ?: null,
                 'instructions_override' => ($stepData['instructions_override'] ?? null) ?: null,

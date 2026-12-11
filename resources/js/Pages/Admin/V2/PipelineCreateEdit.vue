@@ -24,6 +24,7 @@ const props = defineProps({
     projects: Array,
     agents: Array,
     actionableMethods: Array,
+    decisionModels: Array,
     steps: Array,
     variables: Array,
     failureStep: Object,
@@ -35,7 +36,16 @@ const props = defineProps({
 const page = usePage()
 
 const state = reactive({
-    steps: props.steps || [],
+    steps: (props.steps || []).map(s => ({
+        ...s,
+        model: s.model || '',
+        decision_config: s.decision_config || {
+            instructions: '',
+            question_type: 'noul',
+            confidence_threshold: 0.80,
+            provider_id: '',
+        },
+    })),
     variables: props.variables || [],
     failureStep: props.failureStep || null,
     showMoveModal: false,
@@ -144,6 +154,13 @@ const addStep = () => {
         class: '',
         method: '',
         method_key: '',
+        model: '',
+        decision_config: {
+            instructions: '',
+            question_type: 'noul',
+            confidence_threshold: 0.80,
+            provider_id: '',
+        },
         order: state.steps.length,
         name: '',
         instructions_override: '',
@@ -243,6 +260,7 @@ const getStepTypeName = (step) => {
     if (step.type === 'agent') return 'Agent'
     if (step.type === 'receive_data') return 'Receive Data'
     if (step.type === 'custom') return 'Direct Action'
+    if (step.type === 'decision') return props.translations?.decision_model || 'Decision Model'
     return step.type
 }
 
@@ -443,6 +461,7 @@ const cloneStep = (index) => {
     const stepToClone = state.steps[index]
     const clonedStep = {
         ...stepToClone,
+        decision_config: stepToClone.decision_config ? { ...stepToClone.decision_config } : null,
         id: null,
         uid: uniqid('step_'),
         name: stepToClone.name ? stepToClone.name + ' (Copy)' : '',
@@ -827,6 +846,7 @@ onMounted(() => {
                                             <UdRadioGroup v-model="step.type" variant="segmented">
                                                 <UdRadio value="agent" :label="translations.agent" />
                                                 <UdRadio value="custom" :label="translations.custom_method" />
+                                                <UdRadio value="decision" :label="translations.decision_model || 'Decision Model'" />
                                             </UdRadioGroup>
                                         </div>
 
@@ -869,6 +889,48 @@ onMounted(() => {
                                                 </UdButton>
                                             </div>
                                         </UdField>
+
+                                        <div v-else-if="step.type === 'decision'" class="col-span-full space-y-4 rounded-xl border border-blue-200 dark:border-blue-900/50 bg-blue-50/40 dark:bg-blue-950/20 p-4">
+                                            <div class="flex items-center gap-2 text-blue-700 dark:text-blue-300 font-medium text-xs uppercase tracking-wider">
+                                                <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" class="size-4">
+                                                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v17.25m0 0c-1.472 0-2.882.265-4.185.75M12 20.25c1.472 0 2.882.265 4.185.75M18.75 4.97A48.416 48.416 0 0 0 12 4.5c-2.291 0-4.545.16-6.75.47m13.5 0c1.01.143 2.01.317 3 .52m-3-.52 2.62 10.726c.122.499-.106 1.028-.589 1.202a5.988 5.988 0 0 1-2.031.352 5.988 5.988 0 0 1-2.031-.352c-.483-.174-.711-.703-.59-1.202L18.75 4.971Zm-16.5.52c.99-.203 1.99-.377 3-.52m0 0 2.62 10.726c.122.499-.106 1.028-.589 1.202a5.989 5.989 0 0 1-2.031.352 5.989 5.989 0 0 1-2.031-.352c-.483-.174-.711-.703-.59-1.202L5.25 4.971Z" />
+                                                </svg>
+                                                <span>{{ translations.decision_evaluation || 'Decision Model Evaluation' }}</span>
+                                            </div>
+
+                                            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                                <UdField>
+                                                    <UdLabel>{{ translations.decision_model || 'Decision Model' }}</UdLabel>
+                                                    <UdSelect v-model="step.model">
+                                                        <option value="">{{ translations.default_decision_model || 'Default Decision Model' }}</option>
+                                                        <option v-for="model in (decisionModels || [])" :key="model.id || model.model_name" :value="model.model_name">
+                                                            {{ model.model_name }}
+                                                        </option>
+                                                    </UdSelect>
+                                                    <UdDescription>{{ translations.decision_model_help || 'Leave empty to use the system default decision model.' }}</UdDescription>
+                                                </UdField>
+
+                                                <div class="grid grid-cols-2 gap-3">
+                                                    <UdField>
+                                                        <UdLabel>{{ translations.evaluation_type || 'Evaluation Type' }}</UdLabel>
+                                                        <UdSelect v-model="(step.decision_config = step.decision_config || {}).question_type">
+                                                            <option value="noul">{{ translations.binary_yes_no || 'Binary (Yes / No)' }}</option>
+                                                            <option value="choice">{{ translations.multi_choice || 'Multi-Choice' }}</option>
+                                                        </UdSelect>
+                                                    </UdField>
+
+                                                    <UdField>
+                                                        <UdLabel>{{ translations.confidence_threshold || 'Confidence Threshold' }}</UdLabel>
+                                                        <UdInput type="number" v-model.number="(step.decision_config = step.decision_config || {}).confidence_threshold" min="0" max="1" step="0.05" placeholder="0.80" />
+                                                    </UdField>
+                                                </div>
+                                            </div>
+
+                                            <UdField>
+                                                <UdLabel>{{ translations.decision_instructions || 'Decision Question / Evaluation Instructions' }} <span class="text-red-500">*</span></UdLabel>
+                                                <UdInput type="textarea" v-model="(step.decision_config = step.decision_config || {}).instructions" rows="2" :placeholder="translations.decision_instructions_placeholder || 'e.g. Determine if this input represents an eligible refund request or requires immediate escalation.'" />
+                                            </UdField>
+                                        </div>
 
                                         <UdField v-if="step.type !== 'receive_data' && i > 0">
                                             <UdLabel>{{ translations.pass_output }}</UdLabel>
@@ -988,7 +1050,7 @@ onMounted(() => {
                                             </div>
 
                                             <UdField>
-                                                <UdLabel>{{ translations.next_step_on_true }}</UdLabel>
+                                                <UdLabel>{{ step.type === 'decision' ? (translations.next_step_on_true_decision || 'Next Step on High Confidence / True') : translations.next_step_on_true }}</UdLabel>
                                                 <UdSelect v-model="step.next_step_on_true">
                                                     <option value="">{{ translations.next_step_default }}</option>
                                                     <option v-for="(nextStep, nextStepIdx) in state.steps" :key="nextStep.uid" :value="nextStep.uid">
@@ -998,7 +1060,7 @@ onMounted(() => {
                                             </UdField>
 
                                             <UdField>
-                                                <UdLabel>{{ translations.next_step_on_false }}</UdLabel>
+                                                <UdLabel>{{ step.type === 'decision' ? (translations.next_step_on_false_decision || 'Next Step on Low Confidence / False') : translations.next_step_on_false }}</UdLabel>
                                                 <UdSelect v-model="step.next_step_on_false">
                                                     <option value="">{{ translations.next_step_default }}</option>
                                                     <option v-for="(nextStep, nextStepIdx) in state.steps" :key="nextStep.uid" :value="nextStep.uid">
